@@ -1,5 +1,7 @@
 const axios = require("axios");
+const { GoogleGenerativeAI } = require("@google/generative-ai");
 
+const genAI = process.env.GEMINI_API_KEY ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY) : null;
 const PAGE_ACCESS_TOKEN = process.env.PAGE_ACCESS_TOKEN;
 
 // ──────────────────────────────────────────────
@@ -25,6 +27,10 @@ const KEYWORD_HANDLERS = [
   {
     keywords: ["giá vàng", "gold", "vàng"],
     handler: handleGoldPrice,
+  },
+  {
+    keywords: ["công nghệ", "tech news", "tin công nghệ", "it"],
+    handler: handleTechNews,
   },
 ];
 
@@ -53,10 +59,27 @@ async function handleMessage(senderPsid, receivedMessage) {
     }
   }
 
-  // ── Fallback: Echo the message ──
-  await callSendAPI(senderPsid, {
-    text: `🔁 Bạn nói: "${receivedMessage.text}"`,
-  });
+  // ── Fallback: AI Response ──
+  if (genAI) {
+    try {
+      const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+      const prompt = `Bạn là một nhân viên trực page thân thiện, nhiệt tình. Trả lời tin nhắn của khách hàng một cách ngắn gọn, không quá dài dòng.\nTin nhắn của khách hàng: "${receivedMessage.text}"`;
+      const result = await model.generateContent(prompt);
+      const responseText = result.response.text();
+      
+      await callSendAPI(senderPsid, { text: responseText });
+    } catch (error) {
+      console.error("Gemini API error:", error.message);
+      await callSendAPI(senderPsid, {
+        text: "⚠️ Hiện tại AI hỗ trợ đang gặp sự cố nhỏ, vui lòng thử lại sau!",
+      });
+    }
+  } else {
+    // Nếu chưa gắn API KEY
+    await callSendAPI(senderPsid, {
+      text: `🔁 Bạn nói: "${receivedMessage.text}"\n(Cần thêm GEMINI_API_KEY vào .env để bật AI)`,
+    });
+  }
 }
 
 // ──────────────────────────────────────────────
@@ -102,6 +125,7 @@ function buildHelpText() {
     '🔹 Gửi "thời tiết" → Xem thời tiết hiện tại',
     '🔹 Gửi "tỷ giá" → Xem tỷ giá USD/VND',
     '🔹 Gửi "giá vàng" → Xem giá vàng hôm nay',
+    '🔹 Gửi "công nghệ" → Xem tin công nghệ mới nhất',
     '🔹 Gửi "help" → Xem hướng dẫn này',
     "",
     "💬 Các tin nhắn khác sẽ được echo lại.",
@@ -241,6 +265,27 @@ async function callSendAPI(senderPsid, response) {
       "❌ Unable to send message:",
       error.response?.data?.error || error.message
     );
+  }
+}
+
+// ──────────────────────────────────────────────
+// Handle Tech News (Hacker News)
+// ──────────────────────────────────────────────
+async function handleTechNews() {
+  try {
+    const { data } = await axios.get("https://hacker-news.firebaseio.com/v0/topstories.json?print=pretty");
+    const topIds = data.slice(0, 5); // Lấy 5 bài viết đầu tiên
+    
+    // Fetch chi tiết từng bài
+    const promises = topIds.map(id => axios.get(`https://hacker-news.firebaseio.com/v0/item/${id}.json`));
+    const results = await Promise.all(promises);
+    
+    const newsLines = results.map((res, index) => `🔸 ${res.data.title}\n🔗 ${res.data.url || "N/A"}`).join("\n\n");
+    
+    return `📰 *Top Tin tức Công nghệ Hacker News:*\n\n${newsLines}`;
+  } catch (error) {
+    console.error("Tech news error:", error.message);
+    return "⚠️ Không thể lấy thông tin công nghệ lúc này. Vui lòng thử lại sau!";
   }
 }
 
